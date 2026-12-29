@@ -155,6 +155,27 @@ go run ./examples
 
 ---
 
+## 🆕 Novidades e Atualizações
+
+### ✨ Criado de Novo
+- **Sliding Windows (`breaker/window.go`):** suporte a janelas deslizantes por contagem (`WindowTypeCount`) e por tempo em buckets de 1 segundo (`WindowTypeTime`), além de falhas consecutivas (`WindowTypeConsecutive`).
+- **Estados, Metadados de Linhagem e Erros Sentinela (`breaker/state.go`, `breaker/errors.go`):** `State` com `fmt.Stringer` e serialização JSON, `Result[T]` com `Source` (`LIVE`/`CACHE`/`FALLBACK`/`NONE`), `IsStale`, `CachedAt`, `Age` e `OriginErr`, além de erros tipados (`ErrCircuitOpen`, `ErrTooManyRequests`, `ErrDataQuality`, `ErrPanic`, `ErrCacheMiss`, `ErrCacheStale`).
+- **Stale-Data Cache com Escrita Atômica e TTL (`breaker/cache.go`):** interface `CacheStore[T]` com `MemoryCache[T]` e `FileCache[T]` (escrita atômica via arquivo temporário + `os.Rename`) integrados ao `Execute` com validação de `MaxStaleness`.
+- **Observabilidade Nativa (`breaker/observer.go`):** interface `Observer`, `MultiObserver`, `FuncObserver`, `SlogObserver` (`log/slog`) e `MetricsObserver` (contadores atômicos *lock-free* com exposição em formato Prometheus).
+- **Adaptador Redis Distribuído (`adapters/redis/`):** `RedisStorage` com script **Lua CAS atômico** para clusters Kubernetes/multi-pod e `RedisCache[T]` compartilhado via `go-redis/v9`, com testes multi-pod em `miniredis`.
+- **Adaptador OpenTelemetry (`adapters/otel/`):** `otelobserver.Observer` exportando métricas (`data_breaker.executions`, `data_breaker.state_transitions`, `data_breaker.execution.duration`, `data_breaker.cache.age`, `data_breaker.state`) e anotando *spans* ativos de trace.
+- **Suíte de Testes, Benchmarks e CI (`breaker/breaker_test.go`, `.github/workflows/ci.yml`):** testes unitários, de concorrência com `-race`, cobertura e benchmarks automatizados no GitHub Actions (incluindo checagem de zero dependências externas em `./breaker`).
+- **Higiene Open Source (`LICENSE`, `.gitignore`):** licença MIT e `.gitignore` padrão para Go.
+
+### 🔄 Atualizado e Refatorado
+- **Core com Go Generics e Concorrência Segura (`breaker/breaker.go`):** migração de `interface{}` para `DataBreaker[T any]`, validação de `Config[T]`, proteção contra *Thundering Herd* (`HalfOpenMaxRequests` e `HalfOpenSuccessThreshold`), **Data Quality Gate** (`Validator`), classificação seletiva de erros (`ShouldTrip`), propagação de `context.Context`, `ActionTimeout` contabilizando timeouts como falha, *panic recovery* automático e controles manuais (`ForceOpen` e `Reset`).
+- **Interface `Storage` Atômica (`breaker/storage.go`):** refatorada para contrato *context-aware* baseado em `Snapshot` serializável (`Get` / `Update`), garantindo a mesma máquina de estados em `MemoryStorage` e Redis.
+- **Módulo Go Importável (`go.mod`):** corrigido de `data-breaker-sdk` para `github.com/jeremiasgehm/data-breaker-sdk`, habilitando instalação direta via `go get`.
+- **Exemplo Executável (`examples/main.go`) e Documentação (`README.md`):** atualizados com fluxo completo de pipeline de dados (sucesso live, falha silenciosa de qualidade de dados, abertura do circuito, stale cache e saída Prometheus).
+- **Limpeza do Repositório:** removidos `breaker/strategy.go` (substituído por `breaker/cache.go`) e o arquivo temporário `nps_backup.json` da raiz.
+
+---
+
 ## 📄 Licença
 
 Distribuído sob a licença **MIT**. Veja [`LICENSE`](LICENSE) para mais detalhes.
