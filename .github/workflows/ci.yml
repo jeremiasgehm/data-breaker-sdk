@@ -35,8 +35,8 @@ jobs:
       - name: Run Tests with Race Detector
         run: go test -v -race -coverprofile=coverage.out ./breaker ./adapters/...
 
-      - name: Build Examples
-        run: go build ./examples
+      - name: Build All Packages & Examples
+        run: go build ./...
 
       - name: Run Benchmarks (sanity check)
         run: go test -run=^$ -bench=. -benchmem -benchtime=100ms ./breaker
