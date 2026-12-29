@@ -20,14 +20,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Verify core package has zero external dependencies
+      - name: Verify stdlib-only packages have zero external dependencies
         run: |
-          non_stdlib=$(go list -f '{{range .Imports}}{{println .}}{{end}}' ./breaker | grep '\.' || true)
-          if [ -n "$non_stdlib" ]; then
-            echo "Core package ./breaker must not import external dependencies:"
-            echo "$non_stdlib"
-            exit 1
-          fi
+          for pkg in ./breaker ./adapters/http ./adapters/objectstore; do
+            non_stdlib=$(go list -f '{{range .Imports}}{{println .}}{{end}}' "$pkg" | grep '\.' | grep -v '^github.com/jeremiasgehm/data-breaker-sdk' || true)
+            if [ -n "$non_stdlib" ]; then
+              echo "Package $pkg must not import third-party dependencies:"
+              echo "$non_stdlib"
+              exit 1
+            fi
+          done
 
       - name: Go Vet
         run: go vet ./...

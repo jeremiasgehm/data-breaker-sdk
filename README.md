@@ -32,11 +32,15 @@ go get github.com/jeremiasgehm/data-breaker-sdk
 
 ```text
 data-breaker-sdk/
-├── breaker/            # Core 100% stdlib: DataBreaker[T], Sliding Windows, CacheStore[T], Slog & Metrics Observers
+├── breaker/                # Core 100% stdlib: DataBreaker[T], Sliding Windows, CacheStore[T], Slog & Metrics Observers
 ├── adapters/
-│   ├── redis/          # Storage distribuído (Lua CAS) + RedisCache[T] via go-redis/v9
-│   └── otel/           # Observer OpenTelemetry (metrics + trace span annotations)
-└── examples/           # Exemplo executável de pipeline de dados com Data Quality Gate e Prometheus
+│   ├── http/               # Middleware net/http (RoundTripper client + server Handler + /metrics Prometheus), 0 deps
+│   ├── objectstore/        # Stale Cache durável em S3 / MinIO / R2 (SigV4) e Google Cloud Storage (JSON API), 0 deps
+│   ├── redis/              # Storage distribuído (Lua CAS) + RedisCache[T] via go-redis/v9
+│   └── otel/               # Observer OpenTelemetry (metrics + trace span annotations)
+└── examples/
+    ├── main.go             # Exemplo local com Data Quality Gate, FileCache e Prometheus
+    └── kubernetes/         # Worker completo em Go + Dockerfile distroless + manifests K8s (3 réplicas + Redis)
 ```
 
 ---
@@ -145,6 +149,77 @@ db := breaker.MustNew(breaker.Config[NPSBatch]{
 
 ---
 
+### 4. Middleware `net/http` (`RoundTripper` + Headers de Linhagem + `/metrics`)
+
+```go
+import (
+	"net/http"
+	"time"
+
+	httpbreaker "github.com/jeremiasgehm/data-breaker-sdk/adapters/http"
+	"github.com/jeremiasgehm/data-breaker-sdk/breaker"
+)
+
+metrics := breaker.NewMetricsObserver("partner-api")
+db := breaker.MustNew(breaker.Config[httpbreaker.CachedResponse]{
+	Name:         "partner-api",
+	MaxFailures:  3,
+	Cache:        breaker.NewMemoryCache[httpbreaker.CachedResponse](),
+	MaxStaleness: 10 * time.Minute,
+	Observer:     metrics,
+}, nil)
+
+tr, _ := httpbreaker.NewTransport(db, httpbreaker.TransportOptions{})
+client := &http.Client{Transport: tr}
+
+// Respostas chegam anotadas com X-Data-Breaker-Source, X-Data-Breaker-Stale, X-Data-Breaker-State e X-Data-Breaker-Cache-Age
+resp, err := client.Get("https://api.example.com/v1/metrics")
+
+// Exposição Prometheus pronta em /metrics (zero dependências)
+http.Handle("/metrics", httpbreaker.MetricsHandler(metrics))
+```
+
+### 5. Stale Cache Durável em S3 / MinIO / GCS (`adapters/objectstore`)
+
+```go
+import (
+	"github.com/jeremiasgehm/data-breaker-sdk/adapters/objectstore"
+	"github.com/jeremiasgehm/data-breaker-sdk/breaker"
+)
+
+// AWS S3, MinIO ou Cloudflare R2 (SigV4 nativo em stdlib, zero SDKs pesados)
+s3Client, _ := objectstore.NewS3Client(objectstore.S3Config{
+	Endpoint:        "http://localhost:9000", // omita para AWS S3 padrão
+	Region:          "sa-east-1",
+	AccessKeyID:     "AKIA...",
+	SecretAccessKey: "...",
+})
+s3Cache, _ := objectstore.NewBucketCache[NPSBatch](s3Client, objectstore.BucketOptions{
+	Bucket:    "lakehouse-bronze",
+	KeyPrefix: "data-breaker/snapshots/",
+})
+
+// Ou Google Cloud Storage (JSON API, compatível com google.DefaultClient / Workload Identity)
+gcsClient := objectstore.NewGCSClient(objectstore.GCSConfig{TokenSource: myTokenFunc})
+gcsCache, _ := objectstore.NewBucketCache[NPSBatch](gcsClient, objectstore.BucketOptions{
+	Bucket: "gcp-lakehouse-silver",
+})
+```
+
+### 6. Exemplo Pronto para Kubernetes (`examples/kubernetes/`)
+
+O diretório [`examples/kubernetes/`](examples/kubernetes/) contém um serviço completo de ingestão com:
+- **Estado distribuído em Redis (Lua CAS)** compartilhado entre 3 réplicas;
+- **Cache *stale* configurável** (S3/MinIO → Redis → Memória);
+- **Probes K8s (`/healthz`, `/readyz`)**, **`/metrics` Prometheus** e *graceful shutdown*;
+- [`Dockerfile`](examples/kubernetes/Dockerfile) multi-stage distroless (`nonroot`) e [`deployment.yaml`](examples/kubernetes/deployment.yaml).
+
+```bash
+kubectl apply -f examples/kubernetes/deployment.yaml
+```
+
+---
+
 ## 🧪 Testes & Benchmarks
 
 ```bash
@@ -158,20 +233,23 @@ go run ./examples
 ## 🆕 Novidades e Atualizações
 
 ### ✨ Criado de Novo
+- **Middleware `net/http` (`adapters/http/`):** `httpbreaker.Transport` (`http.RoundTripper` client-side), `httpbreaker.Middleware` (server-side), `CachedResponse` serializável com headers de linhagem (`X-Data-Breaker-Source`, `X-Data-Breaker-Stale`, `X-Data-Breaker-State`, `X-Data-Breaker-Cache-Age`) e `MetricsHandler` para `/metrics` Prometheus — zero dependências externas.
+- **Adaptador S3 / MinIO / GCS (`adapters/objectstore/`):** `BucketCache[T]` para snapshots duráveis em object storage com clientes nativos em stdlib: `S3Client` (assinatura **AWS SigV4** para AWS S3, MinIO, R2 e LocalStack) e `GCSClient` (Google Cloud Storage JSON API) — zero dependências externas.
+- **Exemplo Kubernetes (`examples/kubernetes/`):** worker de ingestão completo em Go (`main.go`), `Dockerfile` multi-stage distroless e `deployment.yaml` com 3 réplicas, Redis, probes e annotations do Prometheus.
 - **Sliding Windows (`breaker/window.go`):** suporte a janelas deslizantes por contagem (`WindowTypeCount`) e por tempo em buckets de 1 segundo (`WindowTypeTime`), além de falhas consecutivas (`WindowTypeConsecutive`).
 - **Estados, Metadados de Linhagem e Erros Sentinela (`breaker/state.go`, `breaker/errors.go`):** `State` com `fmt.Stringer` e serialização JSON, `Result[T]` com `Source` (`LIVE`/`CACHE`/`FALLBACK`/`NONE`), `IsStale`, `CachedAt`, `Age` e `OriginErr`, além de erros tipados (`ErrCircuitOpen`, `ErrTooManyRequests`, `ErrDataQuality`, `ErrPanic`, `ErrCacheMiss`, `ErrCacheStale`).
 - **Stale-Data Cache com Escrita Atômica e TTL (`breaker/cache.go`):** interface `CacheStore[T]` com `MemoryCache[T]` e `FileCache[T]` (escrita atômica via arquivo temporário + `os.Rename`) integrados ao `Execute` com validação de `MaxStaleness`.
 - **Observabilidade Nativa (`breaker/observer.go`):** interface `Observer`, `MultiObserver`, `FuncObserver`, `SlogObserver` (`log/slog`) e `MetricsObserver` (contadores atômicos *lock-free* com exposição em formato Prometheus).
 - **Adaptador Redis Distribuído (`adapters/redis/`):** `RedisStorage` com script **Lua CAS atômico** para clusters Kubernetes/multi-pod e `RedisCache[T]` compartilhado via `go-redis/v9`, com testes multi-pod em `miniredis`.
 - **Adaptador OpenTelemetry (`adapters/otel/`):** `otelobserver.Observer` exportando métricas (`data_breaker.executions`, `data_breaker.state_transitions`, `data_breaker.execution.duration`, `data_breaker.cache.age`, `data_breaker.state`) e anotando *spans* ativos de trace.
-- **Suíte de Testes, Benchmarks e CI (`breaker/breaker_test.go`, `.github/workflows/ci.yml`):** testes unitários, de concorrência com `-race`, cobertura e benchmarks automatizados no GitHub Actions (incluindo checagem de zero dependências externas em `./breaker`).
+- **Suíte de Testes, Benchmarks e CI (`*_test.go`, `.github/workflows/ci.yml`):** testes unitários, de concorrência com `-race`, cobertura e benchmarks automatizados no GitHub Actions (incluindo checagem de zero dependências externas em `./breaker`, `./adapters/http` e `./adapters/objectstore`).
 - **Higiene Open Source (`LICENSE`, `.gitignore`):** licença MIT e `.gitignore` padrão para Go.
 
 ### 🔄 Atualizado e Refatorado
 - **Core com Go Generics e Concorrência Segura (`breaker/breaker.go`):** migração de `interface{}` para `DataBreaker[T any]`, validação de `Config[T]`, proteção contra *Thundering Herd* (`HalfOpenMaxRequests` e `HalfOpenSuccessThreshold`), **Data Quality Gate** (`Validator`), classificação seletiva de erros (`ShouldTrip`), propagação de `context.Context`, `ActionTimeout` contabilizando timeouts como falha, *panic recovery* automático e controles manuais (`ForceOpen` e `Reset`).
 - **Interface `Storage` Atômica (`breaker/storage.go`):** refatorada para contrato *context-aware* baseado em `Snapshot` serializável (`Get` / `Update`), garantindo a mesma máquina de estados em `MemoryStorage` e Redis.
 - **Módulo Go Importável (`go.mod`):** corrigido de `data-breaker-sdk` para `github.com/jeremiasgehm/data-breaker-sdk`, habilitando instalação direta via `go get`.
-- **Exemplo Executável (`examples/main.go`) e Documentação (`README.md`):** atualizados com fluxo completo de pipeline de dados (sucesso live, falha silenciosa de qualidade de dados, abertura do circuito, stale cache e saída Prometheus).
+- **Exemplo Executável (`examples/main.go`) e Documentação (`README.md`):** atualizados com o fluxo completo de pipeline de dados e guias de todos os adaptadores.
 - **Limpeza do Repositório:** removidos `breaker/strategy.go` (substituído por `breaker/cache.go`) e o arquivo temporário `nps_backup.json` da raiz.
 
 ---
