@@ -1,0 +1,129 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data-pipeline
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: data-breaker-config
+  namespace: data-pipeline
+data:
+  LISTEN_ADDR: ":8080"
+  REDIS_ADDR: "redis.data-pipeline.svc.cluster.local:6379"
+  UPSTREAM_URL: "https://api.example.com/v1/metrics"
+  # Optional: configure S3/MinIO durable stale-data cache
+  # S3_ENDPOINT: "http://minio.data-pipeline.svc.cluster.local:9000"
+  # S3_BUCKET: "data-breaker-snapshots"
+  # S3_REGION: "us-east-1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: data-pipeline
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: data-pipeline
+spec:
+  selector:
+    app: redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-breaker-worker
+  namespace: data-pipeline
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: data-breaker-worker
+  template:
+    metadata:
+      labels:
+        app: data-breaker-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: ghcr.io/jeremiasgehm/data-breaker-worker:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: data-breaker-config
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: data-breaker-worker
+  namespace: data-pipeline
+spec:
+  selector:
+    app: data-breaker-worker
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
