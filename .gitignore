@@ -1,0 +1,27 @@
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+
+# Coverage and profiling outputs
+*.out
+coverage.html
+*.prof
+
+# Local backup/cache files from examples
+*_backup.json
+*.cache.json
+*.tmp
+
+# Go workspace file
+go.work
+go.work.sum
+
+# IDE / OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Test & Vet
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify core package has zero external dependencies
+        run: |
+          non_stdlib=$(go list -f '{{range .Imports}}{{println .}}{{end}}' ./breaker | grep '\.' || true)
+          if [ -n "$non_stdlib" ]; then
+            echo "Core package ./breaker must not import external dependencies:"
+            echo "$non_stdlib"
+            exit 1
+          fi
+
+      - name: Go Vet
+        run: go vet ./...
+
+      - name: Run Tests with Race Detector
+        run: go test -v -race -coverprofile=coverage.out ./breaker ./adapters/...
+
+      - name: Build Examples
+        run: go build ./examples
+
+      - name: Run Benchmarks (sanity check)
+        run: go test -run=^$ -bench=. -benchmem -benchtime=100ms ./breaker
